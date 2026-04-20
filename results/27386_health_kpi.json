@@ -1,0 +1,11 @@
+{
+    "norad_id": 27386,
+    "timestamp": "2026-04-20 02:47:45",
+    "physics_gain_pct": 98.22,
+    "pinn_f1": 0.0,
+    "sgp4_f1": 0.0,
+    "pinn_auc": 0.5217,
+    "snr_pinn": 0.01,
+    "snr_sgp4": 0.0,
+    "training_time_sec": 148.49
+}

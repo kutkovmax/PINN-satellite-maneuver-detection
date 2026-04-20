@@ -1,0 +1,4 @@
+Configuration,Lambda,F1-Score,Precision,Recall
+Pure LSTM,0.0,0.0,0.0,0.0
+PINN (No F10.7),0.5,0.0,0.0,0.0
+PINN (Full),0.5,0.0,0.0,0.0
