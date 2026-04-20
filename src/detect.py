@@ -193,22 +193,25 @@ def detect_maneuvers(norad_id=config.data['norad_id'],
     # but for now let's use the combined recon_err and add specific i and e jumps.
     
     # 7. Enhanced Signal (n + e + i Ensemble)
-    # 1. Normalize components locally or with robust scaling
-    recon_norm = (losses_df['recon_err'] - losses_df['recon_err'].median()) / (losses_df['recon_err'].std() + 1e-9)
-    # Clip to 0-1 for visualization after robust scaling
-    recon_norm = (recon_norm - recon_norm.min()) / (recon_norm.max() - recon_norm.min() + 1e-9)
+    # 1. Local Robust Normalization to make signals "spiky" and visible
+    def robust_norm(s):
+        return (s - s.rolling(20, center=True).median().bfill().ffill()) / (s.rolling(20, center=True).std().bfill().ffill() + 1e-9)
     
-    l_phys_log = np.log1p(losses_df['L_phys'])
-    l_phys_norm = (l_phys_log - l_phys_log.min()) / (l_phys_log.max() - l_phys_log.min() + 1e-9)
+    l_phys_spiky = robust_norm(pd.Series(physics_losses))
+    recon_spiky = robust_norm(pd.Series(reconstruction_errors))
     
     # Raw inclination jumps
     df_merged = pd.merge_asof(losses_df, df[['epoch', 'inclination']], on='epoch')
     di_norm = df_merged['inclination'].diff().abs().fillna(0)
-    di_norm = (di_norm - di_norm.min()) / (di_norm.max() - di_norm.min() + 1e-9)
+    di_spiky = robust_norm(di_norm)
+    
+    # Normalize spiky versions to 0-1 range for the ensemble
+    l_phys_s = (l_phys_spiky - l_phys_spiky.min()) / (l_phys_spiky.max() - l_phys_spiky.min() + 1e-9)
+    recon_s = (recon_spiky - recon_spiky.min()) / (recon_spiky.max() - recon_spiky.min() + 1e-9)
+    di_s = (di_spiky - di_spiky.min()) / (di_spiky.max() - di_spiky.min() + 1e-9)
     
     # Ensemble signal: balanced mix of reconstruction and physics
-    # We give high weight to reconstruction error since it was noted as the best indicator
-    losses_df['pinn_signal'] = (0.4 * recon_norm + 0.4 * l_phys_norm + 0.2 * di_norm).rolling(window=5, center=True).mean().bfill().ffill()
+    losses_df['pinn_signal'] = (0.4 * recon_s + 0.4 * l_phys_s + 0.2 * di_s).rolling(window=5, center=True).mean().bfill().ffill()
     
     # SGP4 Signal: also normalize to make thresholding consistent
     losses_df['sgp4_signal'] = losses_df['sgp4_res'].rolling(window=3, center=True).mean().bfill().ffill()
@@ -444,20 +447,25 @@ def detect_maneuvers(norad_id=config.data['norad_id'],
     
     # 1. Raw Data
     ax1 = fig.add_subplot(gs[0, 0])
-    ax1.plot(df['epoch'], df['mean_motion'], color='blue', label='Mean Motion (n)')
+    ax1.plot(df['epoch'], df['mean_motion'], color='blue', label='Mean Motion (n)', linewidth=1.5)
+    ax1.set_ylabel("Mean Motion [rev/day]", color='blue', fontsize=12)
+    ax1.tick_params(axis='y', labelcolor='blue')
+    
     ax1_twin = ax1.twinx()
-    ax1_twin.plot(df['epoch'], df['inclination'], color='brown', label='Inclination (i)', alpha=0.5)
-    ax1.set_title(f"NORAD {norad_id}: Summary Dashboard")
-    ax1.set_ylabel("n (rev/day)")
-    ax1_twin.set_ylabel("i (deg)")
+    ax1_twin.plot(df['epoch'], df['inclination'], color='brown', label='Inclination (i)', alpha=0.6, linestyle='--')
+    ax1_twin.set_ylabel("Inclination [deg]", color='brown', fontsize=12)
+    ax1_twin.tick_params(axis='y', labelcolor='brown')
+    
+    ax1.set_title(f"NORAD {norad_id}: Orbital Parameters (Raw TLE Data)", fontsize=14, fontweight='bold')
     
     # 2. PINN Components (Decomposition)
     ax2 = fig.add_subplot(gs[1, 0], sharex=ax1)
-    ax2.plot(losses_df['epoch'], l_phys_norm, label='Physics Violation (i)', color='purple')
-    ax2.plot(losses_df['epoch'], recon_norm, label='Reconstruction Error (n,e,i)', color='cyan', alpha=0.6)
-    ax2.plot(losses_df['epoch'], di_norm, label='Inclination Jump (raw)', color='orange', linestyle='--')
-    ax2.set_ylabel("Component Intensity")
-    ax2.set_title("Signal Decomposition")
+    
+    ax2.plot(losses_df['epoch'], l_phys_spiky, label='Physics Violation (Spikes)', color='purple')
+    ax2.plot(losses_df['epoch'], recon_spiky, label='Reconstruction Error (Spikes)', color='cyan', alpha=0.6)
+    ax2.plot(losses_df['epoch'], di_spiky, label='Inclination Jump (Spikes)', color='orange', linestyle='--')
+    ax2.set_ylabel("Z-Score Intensity")
+    ax2.set_title("Signal Decomposition (Local Anomalies)")
     
     # 3. Final PINN Signal
     ax3 = fig.add_subplot(gs[2, 0], sharex=ax1)
