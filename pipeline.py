@@ -57,10 +57,12 @@ def main():
     if args.all:
         satellites = [
             {"id": 24793, "start": "2024-06-01", "end": "2024-12-31", "inject": True},
-            {"id": 22076, "start": "1992-08-01", "end": "1992-12-31", "inject": False},
-            {"id": 41240, "start": "2016-01-01", "end": "2016-06-01", "inject": False},
-            {"id": 27386, "start": "2002-03-01", "end": "2002-09-01", "inject": False},
-            {"id": 46469, "start": "2020-09-01", "end": "2021-03-01", "inject": False}
+            {"id": 22076, "start": "1993-02-01", "end": "1993-10-31", "inject": False},
+            {"id": 26997, "start": "2002-06-07", "end": "2002-12-31", "inject": False},
+            {"id": 33105, "start": "2008-12-20", "end": "2009-12-20", "inject": False},
+            {"id": 41240, "start": "2016-07-17", "end": "2017-01-17", "inject": False},
+            {"id": 46469, "start": "2021-03-21", "end": "2021-09-21", "inject": False},
+            {"id": 27386, "start": "2002-09-01", "end": "2002-12-31", "inject": False}
         ]
         for sat in satellites:
             run_full_pipeline(sat["id"], sat["start"], sat["end"], sat["inject"])

@@ -132,46 +132,45 @@ def get_f107_index(epochs):
     return f107
 
 import argparse
+from scipy.signal import savgol_filter
 
 def preprocess_data(df, maneuvers=None, b_coeff=0.02):
     """Preprocesses TLE data and labels maneuvers."""
     # 0. Robust Artifact Cleaning
-    # Use a moving window to find Z-score of changes and remove extreme spikes
     for col in ['mean_motion', 'eccentricity', 'inclination']:
         diff = df[col].diff().abs()
         median_diff = diff.median()
         mad_diff = (diff - median_diff).abs().median()
-        # Remove anything > 10 * MAD (standard outlier threshold for TLE)
-        # For Jason-1 (26997), jumps in n > 0.005 rev/day are almost certainly errors
         threshold = 0.005 if col == 'mean_motion' else (mad_diff * 10 + 1e-9)
         df = df[diff < threshold].copy()
     
-    # 0.1 Smoothing: disabled as it may hide sharp maneuver steps in TLE
-    # window_size = 3
-    # df['mean_motion'] = df['mean_motion'].rolling(window_size, center=True).median().bfill().ffill()
-    # df['eccentricity'] = df['eccentricity'].rolling(window_size, center=True).median().bfill().ffill()
-    # df['inclination'] = df['inclination'].rolling(window_size, center=True).median().bfill().ffill()
-    
+    # 0.1 Smoothing (Savitzky-Golay) for better physics learning
+    # Window size should be odd, polyorder < window_size
+    window_size = 11
+    if len(df) > window_size:
+        for col in ['mean_motion', 'eccentricity', 'inclination']:
+            # Smoothing but keep maneuvers: rolling median is better for keeping edges
+            df[f'{col}_smooth'] = df[col].rolling(window=5, center=True).median().bfill().ffill()
+            # Then Savgol for derivatives
+            df[f'{col}_savgol'] = savgol_filter(df[f'{col}_smooth'], window_length=window_size, polyorder=2)
+    else:
+        for col in ['mean_motion', 'eccentricity', 'inclination']:
+            df[f'{col}_smooth'] = df[col]
+            df[f'{col}_savgol'] = df[col]
+
     # 1. Temporal features
     df = df.drop_duplicates(subset=['epoch']).sort_values('epoch')
     
-    # 2. Outlier filtering: Disabled as maneuvers ARE outliers we want to detect
-    # n = df['mean_motion']
-    # rolling_n = n.rolling(window=10, center=True).mean().bfill().ffill()
-    # rolling_std = n.rolling(window=10, center=True).std().bfill().ffill()
-    # mask = np.abs(n - rolling_n) <= 3 * rolling_std
-    # df = df[mask].copy()
-    
-    # 3. Add Solar Index F10.7
+    # 2. Add Solar Index F10.7
     df['f107'] = get_f107_index(df['epoch'])
     
-    # 4. Feature engineering
+    # 3. Feature engineering
     for col in ['raan', 'arg_perigee', 'mean_anomaly']:
         rad = np.radians(df[col])
         df[f'{col}_sin'] = np.sin(rad)
         df[f'{col}_cos'] = np.cos(rad)
 
-    # Normalize features
+    # Use smoothed n for normalization (baseline)
     df['n_norm'] = (df['mean_motion'] - df['mean_motion'].min()) / (df['mean_motion'].max() - df['mean_motion'].min() + 1e-9)
     df['e_norm'] = (df['eccentricity'] - df['eccentricity'].min()) / (df['eccentricity'].max() - df['eccentricity'].min() + 1e-9)
     df['i_norm'] = (df['inclination'] - df['inclination'].min()) / (df['inclination'].max() - df['inclination'].min() + 1e-9)
@@ -189,8 +188,9 @@ def preprocess_data(df, maneuvers=None, b_coeff=0.02):
     
     for idx, row in df.iterrows():
         epoch = row['epoch']
-        window = df[(df['epoch'] >= epoch - pd.Timedelta(days=3)) & 
-                    (df['epoch'] <= epoch + pd.Timedelta(days=3))]
+        # Use a slightly wider window for more stable physics
+        window = df[(df['epoch'] >= epoch - pd.Timedelta(days=5)) & 
+                    (df['epoch'] <= epoch + pd.Timedelta(days=5))]
         
         avg_e = window['eccentricity'].mean()
         avg_i = window['inclination'].mean()
@@ -203,28 +203,43 @@ def preprocess_data(df, maneuvers=None, b_coeff=0.02):
         
     df['dn_dt_physics'] = physics_dn_dt
     
-    # 7. Target: actual dn/dt, de/dt, di/dt
+    # Pre-compute theoretical n evolution (integrated drag)
+    n0 = df['mean_motion'].iloc[0]
+    n_theory = [n0]
+    for i in range(len(df)-1):
+        dt = (df['epoch'].iloc[i+1] - df['epoch'].iloc[i]).total_seconds() / 86400.0
+        n_theory.append(n_theory[-1] + df['dn_dt_physics'].iloc[i] * dt)
+    df['n_theory_smooth'] = n_theory
+    
+    # 7. Target: actual dn/dt, de/dt, di/dt (from SAVGOL smoothed data)
     df['dt_days'] = df['epoch'].diff().dt.total_seconds() / 86400.0
     dt = df['dt_days'].bfill()
-    df['dn_dt_true'] = df['mean_motion'].diff().fillna(0.0) / dt
-    df['de_dt_true'] = df['eccentricity'].diff().fillna(0.0) / dt
-    df['di_dt_true'] = df['inclination'].diff().fillna(0.0) / dt
+    df['dn_dt_true'] = df['mean_motion_savgol'].diff().fillna(0.0) / dt
+    df['de_dt_true'] = df['eccentricity_savgol'].diff().fillna(0.0) / dt
+    df['di_dt_true'] = df['inclination_savgol'].diff().fillna(0.0) / dt
     
     # 8. Label real maneuvers if provided
-    df['is_maneuver_real'] = 0
+    df['is_maneuver_real'] = 0 # Significant maneuvers (filtered by DV)
+    df['is_maneuver_any'] = 0  # All maneuvers from the catalog
+    
+    # Use DV threshold from config if available, else default to 0.001 m/s
+    dv_threshold = getattr(config.detection, 'dv_threshold', 0.001)
+    
     if maneuvers:
         for m in maneuvers:
             m_time = m['dt']
-            # Filter out extremely small maneuvers (e.g. < 0.001 m/s along-track)
-            # that might be below TLE noise level
-            if m.get('dv', 1.0) < 0.001: 
-                continue
-                
+            dv = m.get('dv', 1.0)
+            
             # Find closest epoch within 1 day
             time_diff = (df['epoch'] - m_time).abs()
             if time_diff.min() < pd.Timedelta(days=1):
                 closest_idx = time_diff.idxmin()
-                df.loc[closest_idx, 'is_maneuver_real'] = 1
+                df.loc[closest_idx, 'is_maneuver_any'] = 1
+                
+                # Filter out extremely small maneuvers
+                # for the "real" label used in metrics
+                if dv >= dv_threshold:
+                    df.loc[closest_idx, 'is_maneuver_real'] = 1
     
     return df
 

@@ -31,9 +31,10 @@ def calibrate(norad_id=config.data['norad_id']):
     with open(scalers_path, "rb") as f:
         scalers = pickle.load(f)
     t_scaler, n_scaler = scalers['t_scaler'], scalers['n_scaler']
-    t_scale, n_scale = 1.0 / t_scaler.scale_[0], 1.0 / n_scaler.scale_[0]
+    t_scale_val = t_scaler.scale_[0]
+    n_scale_val = n_scaler.scale_[0]
     
-    model = PINN_LSTM(input_size=1, hidden_size=16)
+    model = PINN_LSTM(input_size=2, hidden_size=config.model['hidden_size'], num_layers=2)
     model.load_state_dict(torch.load(model_path))
     model.eval()
     
@@ -42,21 +43,26 @@ def calibrate(norad_id=config.data['norad_id']):
     df_raw['t_sec'] = (df_raw['epoch'] - start_time).dt.total_seconds()
     df_raw['t_norm'] = t_scaler.transform(df_raw[['t_sec']])
     df_raw['n_norm'] = n_scaler.transform(df_raw[['mean_motion']])
+    df_raw['dn_dt_norm'] = df_raw['dn_dt_physics'] * (t_scaler.scale_[0] / n_scaler.scale_[0])
     
     physics_losses = []
     epochs = []
     for i in range(len(df_raw) - seq_len):
         window = df_raw.iloc[i : i + seq_len]
-        x = torch.tensor(window[['t_norm']].values, dtype=torch.float32).unsqueeze(0)
-        x.requires_grad = True
-        dn_dt_phys = torch.tensor([[window['dn_dt_physics'].iloc[-1]]], dtype=torch.float32)
-        loss = compute_physics_loss(
-            model, 
-            x, 
-            t_scale, 
-            n_scale, 
-            dn_dt_phys
-        ).item()
+        # Input: [time, theoretical_slope]
+        x = torch.tensor(window[['t_norm', 'dn_dt_norm']].values, dtype=torch.float32).unsqueeze(0)
+        
+        # Physics requires grad
+        with torch.enable_grad():
+            x_p = x.clone().detach().requires_grad_(True)
+            dn_dt_phys = torch.tensor([window['dn_dt_physics'].iloc[-1]], dtype=torch.float32)
+            loss = compute_physics_loss(
+                model, 
+                x_p, 
+                t_scale_val, 
+                {'n': n_scale_val}, 
+                {'n': dn_dt_phys}
+            ).item()
         physics_losses.append(loss)
         epochs.append(window['epoch'].iloc[-1])
         

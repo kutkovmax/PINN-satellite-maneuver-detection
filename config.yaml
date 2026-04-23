@@ -2,27 +2,28 @@
 
 data:
   raw_dir: "space-track-tle-history/data"
-  processed_path: "data/processed/iridium7_processed.csv"
-  norad_id: 24793
-  start_date: "2024-06-01"
-  end_date: "2025-01-01"
+  processed_path: "data/processed/27386_processed.csv"
+  norad_id: 27386
+  start_date: "2002-09-01"
+  end_date: "2003-01-01"
 
 model:
-  seq_len: 7
-  hidden_size: 16
+  seq_len: 14
+  hidden_size: 32
   num_layers: 1
   checkpoint_path: "models/pinn_model.pth"
   scalers_path: "models/scalers.pkl"
   calibration_path: "models/calibration.json"
 
 training:
-  epochs: 100
+  epochs: 250
   batch_size: 16
-  lambda_candidates: [0.5, 1.0, 5.0, 10.0]
+  lambda_candidates: [0.0, 0.01, 0.1, 1.0]
   seed: 42
 
 detection:
   maneuver_delta_n: 0.001
+  dv_threshold: 0.001
   n_sigma_default: 2.0
   smoothing_window: 3
   adaptive_window: 14
